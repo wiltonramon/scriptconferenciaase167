@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ELO | Consulta rápida do histórico ASE
 // @namespace    https://cad-elo.tse.jus.br/
-// @version      1.5.51
+// @version      1.5.52
 // @description  Consulta uma inscrição, abre o primeiro resultado e o histórico ASE, com painel flutuante e retorno à consulta inicial.
 // @match        https://cad-elo.tse.jus.br/sae/*
 // @run-at       document-idle
@@ -98,6 +98,7 @@
   let state = null;
   let home = null;
   let panel = null;
+  let painelHost = null;
   let botaoRestaurarPainel = null;
   let statusText = 'Informe o título e clique em Consultar ASE.';
   let statusTone = 'neutral';
@@ -584,7 +585,7 @@
     // A consulta ou o quadro podem ter mudado enquanto o navegador respondia.
     if (suspended || !elemento.isConnected || panel !== elemento || statusText !== texto || botao.disabled) return;
     if (!copiado) {
-      const foco = doc.activeElement;
+      const foco = painelHost?.shadowRoot.activeElement || doc.activeElement;
       const area = doc.createElement('textarea');
       try {
         area.value = texto;
@@ -640,7 +641,7 @@
     activity.textContent = active ? 'Em consulta' : 'Pronto';
     activity.style.background = active ? '#dceaf8' : '#e9eff6';
     activity.style.color = active ? '#174975' : '#425e7d';
-    obterSeletorEleicao(panel).disabled = active;
+    panel.querySelector('[data-election-select]').disabled = active;
     for (const controle of panel.querySelectorAll('[data-turn]')) controle.disabled = active;
   }
 
@@ -666,7 +667,7 @@
     const botao = botaoRestaurarPainel;
     botao.addEventListener('mouseenter', () => { botao.style.opacity = '1'; });
     botao.addEventListener('mouseleave', () => {
-      if (doc.activeElement !== botao) botao.style.opacity = '0.65';
+      if (painelHost?.shadowRoot.activeElement !== botao) botao.style.opacity = '0.65';
     });
     botao.addEventListener('focus', () => { botao.style.opacity = '1'; });
     botao.addEventListener('blur', () => { botao.style.opacity = '0.65'; });
@@ -675,7 +676,7 @@
       focarCampoTitulo();
     });
     isolarEventosDoScript(botaoRestaurarPainel);
-    doc.body.append(botaoRestaurarPainel);
+    painelHost.shadowRoot.append(botaoRestaurarPainel);
   }
 
   /** Preserva a minimização escolhida pelo usuário; somente a restauração manual a desfaz. */
@@ -846,6 +847,7 @@
   // O escopo pelo id do painel evita qualquer efeito sobre a página do ELO.
   const CSS_ESTADOS_PAINEL = `
     #${PANEL} button:focus-visible,
+    #${PANEL} select:focus-visible,
     #${PANEL} [data-status]:focus-visible { outline: 3px solid #f5b942 !important; outline-offset: 2px !important; }
     #${PANEL} [data-title]:focus { outline: 3px solid #9cc4e8 !important; outline-offset: 1px !important; }
     #${PANEL} [data-collapse]:hover,
@@ -946,24 +948,6 @@
     }
   }
 
-  /** Mantém o select fora da busca global do menu legado do ELO por campos visíveis. */
-  function isolarSeletorEleicao(elemento) {
-    const seletor = elemento.querySelector('[data-election-select]');
-    const rotulo = elemento.querySelector('[data-election-label]');
-    const doc = elemento.ownerDocument;
-    const suporte = doc.createElement('div');
-    suporte.setAttribute('data-election-picker', '');
-    seletor.after(suporte);
-    const area = suporte.attachShadow({mode:'open'});
-    const estilo = doc.createElement('style');
-    estilo.textContent = 'select:focus-visible { outline: 3px solid #f5b942; outline-offset: 2px; }';
-    area.append(estilo, rotulo, seletor);
-  }
-
-  function obterSeletorEleicao(elemento) {
-    return elemento.querySelector('[data-election-picker]').shadowRoot.querySelector('[data-election-select]');
-  }
-
   /** Cria o painel completo sem inseri-lo na página ou registrar interações. */
   function criarPainel(doc) {
     const elemento = doc.createElement('section');
@@ -971,7 +955,6 @@
     elemento.setAttribute('aria-label', 'Consulta rápida ASE');
     elemento.innerHTML = obterHtmlPainel();
     aplicarEstilosPainel(elemento);
-    isolarSeletorEleicao(elemento);
     atualizarSelecaoPainel(elemento);
     // O CSS é texto puro; a regra com :has fica separada para não invalidar as demais em navegadores antigos.
     const estados = elemento.querySelector('[data-elo-ase-estados]');
@@ -998,7 +981,7 @@
   /** Recria somente as opções de turno; não reaplica estilos que deslocariam o painel. */
   function atualizarSelecaoPainel(elemento = panel) {
     if (!elemento) return;
-    const seletor = obterSeletorEleicao(elemento);
+    const seletor = elemento.querySelector('[data-election-select]');
     if (!seletor.children.length) {
       for (const ano of Object.keys(ELEICOES).sort((a, b) => Number(b) - Number(a))) {
         const opcao = elemento.ownerDocument.createElement('option');
@@ -1085,7 +1068,7 @@
       definirSelecaoRecolhida(!escolhaEleitoralRecolhida);
       try { salvarSessao(); } catch { /* A expansão continua disponível sem armazenamento. */ }
     });
-    obterSeletorEleicao(elemento).addEventListener('change', alterarEleicaoPainel);
+    elemento.querySelector('[data-election-select]').addEventListener('change', alterarEleicaoPainel);
     elemento.querySelector('[data-turns]').addEventListener('change', alterarTurnosPainel);
     const campoTitulo = elemento.querySelector('[data-title]');
     campoTitulo.addEventListener('input', formatarCampoTitulo);
@@ -1197,18 +1180,26 @@
     removerBotaoRestaurarPainel();
     removerOuvinteResize?.();
     removerOuvinteResize = null;
-    panel?.remove();
+    painelHost?.remove();
 
     panel = criarPainel(quadro.doc);
     registrarEventosPainel(panel);
-    quadro.doc.body.append(panel);
+    // Isola formulários, campos e estilos: as buscas globais do ELO não atravessam a Shadow DOM.
+    painelHost = quadro.doc.createElement('div');
+    painelHost.setAttribute('data-elo-ase-host', '');
+    painelHost.style.cssText = 'display:contents';
+    painelHost.attachShadow({mode:'open'}).append(panel);
+    quadro.doc.body.append(painelHost);
     panel.querySelector('[data-title]').value = rascunho;
     panel.querySelector('[data-status]').textContent = statusText;
     habilitarArrastePainel(panel, quadro.win);
 
     definirPainelRecolhido(estavaRecolhido);
     atualizarBotoes();
-    if (menuPronto) focarCampoTitulo();
+    // Em relatórios e outros formulários, não dispara blur dos campos nativos na montagem.
+    const caminho = quadro.doc.location?.pathname || new URL(quadro.win.location?.href || location.href).pathname;
+    if (menuPronto && (quadro.input || quadro.ase || quadro.historyTitle
+      || /^\/sae\/jsp\/(ConsultaAtendimento|ResConsultaEleitor|ConsultaHistoricoFase)\.jsp$/.test(caminho))) focarCampoTitulo();
     return true;
   }
 
@@ -1233,7 +1224,7 @@
   /** Reconhece alterações do painel e dos avisos para evitar ciclos causados pela própria interface. */
   function alteracaoDoScript(record) {
     const element = record.target.nodeType === 1 ? record.target : record.target.parentElement;
-    return Boolean(element?.closest?.('#' + PANEL + ',[data-elo-ase-popover],[data-elo-ase-restaurar]'));
+    return Boolean(element?.closest?.('[data-elo-ase-host],[data-elo-ase-popover]'));
   }
 
   /** Desconecta o observador e os eventos de um documento substituído ou encerrado. */

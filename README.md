@@ -2,7 +2,7 @@
 
 Script de usuário para consultar o histórico ASE pelo título de eleitor e conferir os registros **094 (Ausência às urnas)** e **167 (Justificativa de ausência às urnas)** nas datas da eleição selecionada. Por padrão, confere os dois turnos de 2026.
 
-**Versão atual: 1.5.51.**
+**Versão atual: 1.5.52.**
 
 O script adiciona um painel flutuante ao ELO, automatiza a abertura do histórico e apresenta a conferência por turno. As orientações de lançamento são condicionais: o usuário avalia cada caso e realiza o lançamento manualmente, quando necessário.
 
@@ -150,6 +150,7 @@ Esse trecho integra um aviso laranja com identificação do eleitor e as informa
 ## Carregamento e erros
 
 - Aguarda a inicialização do menu nativo antes de montar o painel ou dar foco ao campo de título. Se o menu continuar em carregamento por 10 segundos, disponibiliza o painel sem foco automático e registra o aviso no console.
+- O painel e seus controles ficam em uma Shadow DOM, isolados das buscas globais por formulários, campos e seletores do ELO. O foco automático ao montar o painel fica restrito às telas de consulta de eleitor e histórico ASE, evitando disparar a validação de campos nativos em relatórios como a Nominata.
 - Aguarda o carregamento dos documentos e as requisições jQuery do ELO antes de avançar, evitando interromper o carregamento interno do menu no Firefox.
 - Aguarda até **4 segundos** pela identificação da tabela do histórico quando necessário.
 - Aplica prazo de **45 segundos por etapa**, com mensagem correspondente à abertura do cadastro, aos dados do eleitor ou ao histórico.
