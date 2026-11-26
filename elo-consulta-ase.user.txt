@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ELO | Consulta rápida do histórico ASE
 // @namespace    https://cad-elo.tse.jus.br/
-// @version      1.5.50
+// @version      1.5.51
 // @description  Consulta uma inscrição, abre o primeiro resultado e o histórico ASE, com painel flutuante e retorno à consulta inicial.
 // @match        https://cad-elo.tse.jus.br/sae/*
 // @run-at       document-idle
@@ -78,6 +78,7 @@
     absenceGuidanceStatuses: Object.freeze(['ATIVO', 'FACULTADO']),
     get turns() { return turnosSelecionados; },
     popoverDurationMs: 10000, // duração de todos os avisos, incluindo erros
+    menuWaitMs: 10000,      // limite de espera pela inicialização dos menus nativos
     stepTimeoutMs: 45000,  // espera máxima em cada etapa (consulta, resultado, detalhe, histórico)
     historyRetryMs: 4000,  // tempo para a tabela do histórico aparecer antes de acusar falha
     noResultDelayMs: 1500, // o aviso de "sem resultado" precisa persistir por esse tempo
@@ -93,6 +94,7 @@
   // Estado temporário: WeakMap evita reter documentos que o ELO já substituiu.
   let checkedHistories = new WeakMap();
   let historyWaits = new WeakMap();
+  const esperasMontagemPainel = new WeakMap();
   let state = null;
   let home = null;
   let panel = null;
@@ -106,7 +108,6 @@
   let timer = null;
   let pendingTick = null;
   let pendingTickDue = 0;
-  let focusAfterLoad = null;
   let suspended = false;
   const monitors = new Map();
   let savedPosition = null;
@@ -695,7 +696,8 @@
   /** Foca o campo apenas quando ele está conectado e visível; pode selecionar seu conteúdo. */
   function focarCampoTitulo(select = false) {
     const input = panel?.querySelector('[data-title]');
-    if (input?.isConnected && !panel.hidden && !panel.querySelector('[data-body]').hidden) {
+    if (input?.isConnected && !panel.hidden && !panel.querySelector('[data-body]').hidden
+      && menuNativoPronto(panel.ownerDocument)) {
       input.focus({preventScroll:true});
       if (select) input.select();
     }
@@ -1062,9 +1064,10 @@
 
   /** Escolhe um quadro com body, dando preferência ao quadro principal do ELO. */
   function selecionarQuadroPainel(quadros) {
-    return quadros.find(quadro => quadro.win.name === 'principal' && quadro.doc.body?.tagName === 'BODY')
-      || quadros.find(quadro => quadro.doc.body?.tagName === 'BODY' && (quadro.input || quadro.ase || quadro.historyTitle))
-      || quadros.find(quadro => quadro.doc.body?.tagName === 'BODY');
+    const principal = quadros.find(quadro => quadro.win.name === 'principal');
+    if (principal) return principal.doc.body?.tagName === 'BODY' ? principal : null;
+    return quadros.find(quadro => quadro.doc.body?.tagName === 'BODY' && (quadro.input || quadro.ase || quadro.historyTitle))
+      || quadros.find(quadro => quadro.win.name !== 'rodape' && quadro.doc.body?.tagName === 'BODY');
   }
 
   /** Limpa pelo Esc sem interferir na composição de texto ou nos atalhos legados do ELO. */
@@ -1155,10 +1158,35 @@
     removerOuvinteResize = () => janela.removeEventListener('resize', aoRedimensionar);
   }
 
+  /** O ELO ainda monta o menu após o carregamento do HTML. Evita interferir nessa etapa. */
+  function menuNativoPronto(doc) {
+    if (doc.readyState !== 'complete' || doc.defaultView?.jQuery?.active > 0) return false;
+    const menu = doc.querySelector('#menu');
+    if (!menu) return true;
+    const texto = menu.textContent.trim();
+    return Boolean(texto && !/^carregando\b/i.test(texto));
+  }
+
   /** Coordena a montagem e a restauração do painel quando o ELO substitui seu documento. */
   function montarPainel(quadros) {
     const quadro = selecionarQuadroPainel(quadros);
-    if (!quadro || (panel?.isConnected && panel.ownerDocument === quadro.doc)) return;
+    if (!quadro) return false;
+    if (panel?.isConnected && panel.ownerDocument === quadro.doc) return true;
+
+    const menuPronto = menuNativoPronto(quadro.doc);
+    if (!menuPronto) {
+      let inicio = esperasMontagemPainel.get(quadro.doc);
+      if (inicio === undefined) {
+        inicio = Date.now();
+        esperasMontagemPainel.set(quadro.doc, inicio);
+      }
+      if (Date.now() - inicio < CONFIG.menuWaitMs) {
+        agendarVerificacao(250);
+        return false;
+      }
+      console.warn('[ELO ASE] O menu nativo não terminou de carregar. Painel disponibilizado sem foco automático.');
+    }
+    esperasMontagemPainel.delete(quadro.doc);
 
     // O rascunho atual tem prioridade sobre o título da consulta anterior.
     const campoAnterior = panel?.querySelector('[data-title]');
@@ -1180,9 +1208,8 @@
 
     definirPainelRecolhido(estavaRecolhido);
     atualizarBotoes();
-    focarCampoTitulo();
-    // O monitor reaplica o foco quando o documento terminar de carregar.
-    focusAfterLoad = quadro.doc.readyState === 'complete' ? null : quadro.doc;
+    if (menuPronto) focarCampoTitulo();
+    return true;
   }
 
 
@@ -1219,7 +1246,6 @@
   /** Mantém monitores somente para documentos acessíveis que ainda pertencem à janela. */
   function sincronizarMonitores(views) {
     const currentDocs = new Set(views.map(view => view.doc));
-    if (focusAfterLoad && !currentDocs.has(focusAfterLoad)) focusAfterLoad = null;
     // Libera referências a documentos substituídos durante a navegação.
     for (const [doc, monitor] of monitors) {
       if (!currentDocs.has(doc)) { removerMonitorDocumento(doc, monitor); monitors.delete(doc); }
@@ -1260,7 +1286,7 @@
     limparRetornoCopia();
     if (timer !== null) window.clearInterval(timer);
     if (pendingTick !== null) window.clearTimeout(pendingTick);
-    timer = null; pendingTick = null; pendingTickDue = 0; focusAfterLoad = null;
+    timer = null; pendingTick = null; pendingTickDue = 0;
     for (const [doc, monitor] of monitors) removerMonitorDocumento(doc, monitor);
     monitors.clear();
   }
@@ -1503,15 +1529,15 @@
         home = validarEnderecoInicial(location.href);
         try { salvarSessao(); } catch { atualizarMensagemPainel('O navegador precisa permitir armazenamento da sessão para a automação.'); }
       }
-      montarPainel(views);
+      if (!montarPainel(views)) {
+        verificarPrazoEtapa();
+        return;
+      }
       // O ajuste visual do ELO nunca deve impedir a montagem ou a automação.
       for (const view of views) {
         if (!view.historyTitle) continue;
         try { corrigirBotaoVoltarHistorico(view.doc); }
         catch (error) { console.warn('[ELO ASE] Não foi possível ajustar a posição do botão Voltar.', error); }
-      }
-      if (focusAfterLoad?.readyState === 'complete' && panel?.ownerDocument === focusAfterLoad) {
-        focarCampoTitulo(); focusAfterLoad = null;
       }
       if (!consultaEmAndamento()) {
         if (conferirHistorico(views) === 'waiting') agendarVerificacao(300);
@@ -1583,7 +1609,7 @@
     }
     executarCiclo();
     window.addEventListener('pagehide', () => { suspended = true; encerrarMonitoramento(); fecharPopover(); });
-    window.addEventListener('pageshow', e => { if (e.persisted) { suspended = false; executarCiclo(); focarCampoTitulo(); } });
+    window.addEventListener('pageshow', e => { if (e.persisted) { suspended = false; executarCiclo(); } });
   }
 
   inicializar();
